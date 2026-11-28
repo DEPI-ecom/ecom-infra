@@ -179,6 +179,14 @@ jobs:
           printf '%s\n' "$ANSIBLE_SSH_PRIVATE_KEY" > "$key_file"
           chmod 600 "$key_file"
 
+          # ProxyJump starts a second SSH process for the bastion. Give that
+          # process the same temporary identity used by Ansible for the nodes.
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+          printf 'Host *\n  IdentityFile %s\n  IdentitiesOnly yes\n' "$key_file" \
+            >> "$HOME/.ssh/config"
+          chmod 600 "$HOME/.ssh/config"
+
           "$RUNNER_TEMP/ansible-venv/bin/ansible-playbook" \
             --private-key "$key_file" \
             playbook.yaml

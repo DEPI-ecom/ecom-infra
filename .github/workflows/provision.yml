@@ -168,6 +168,8 @@ jobs:
         working-directory: ansible
         env:
           ANSIBLE_SSH_PRIVATE_KEY: ${{ secrets.ANSIBLE_SSH_PRIVATE_KEY }}
+          # The bastion's public host key, as a known_hosts line. It is not a secret.
+          BASTION_KNOWN_HOSTS: ${{ vars.BASTION_KNOWN_HOSTS }}
         run: |
           if [[ -z "$ANSIBLE_SSH_PRIVATE_KEY" ]]; then
             echo "::error::Add ANSIBLE_SSH_PRIVATE_KEY to the infra-dev environment secrets."
@@ -176,16 +178,36 @@ jobs:
 
           key_file="$RUNNER_TEMP/ansible-ssh-key"
           trap 'rm -f "$key_file"' EXIT
-          printf '%s\n' "$ANSIBLE_SSH_PRIVATE_KEY" > "$key_file"
+          printf '%s\n' "$ANSIBLE_SSH_PRIVATE_KEY" | tr -d '\r' > "$key_file"
           chmod 600 "$key_file"
+          if ! ssh-keygen -y -P '' -f "$key_file" >/dev/null 2>&1; then
+            echo "::error::ANSIBLE_SSH_PRIVATE_KEY is not a complete private key without a passphrase."
+            exit 1
+          fi
 
-          # ProxyJump starts a second SSH process for the bastion. Give that
-          # process the same temporary identity used by Ansible for the nodes.
+          # ProxyJump starts a second SSH process for the bastion. It does not get
+          # Ansible's options, and a new runner has no known hosts and no terminal
+          # to answer "trust this host?". So give it the key and the host key here.
+          bastion_ip="$(awk '$1 == "bastion" { sub("ansible_host=", "", $2); print $2 }' inventory.ini)"
+          if [[ -z "$BASTION_KNOWN_HOSTS" ]]; then
+            echo "::error::Add the BASTION_KNOWN_HOSTS variable to the infra-dev environment."
+            exit 1
+          fi
           mkdir -p "$HOME/.ssh"
           chmod 700 "$HOME/.ssh"
-          printf 'Host *\n  IdentityFile %s\n  IdentitiesOnly yes\n' "$key_file" \
-            >> "$HOME/.ssh/config"
+          printf '%s\n' "$BASTION_KNOWN_HOSTS" | tr -d '\r' >> "$HOME/.ssh/known_hosts"
+          if ! ssh-keygen -F "$bastion_ip" -f "$HOME/.ssh/known_hosts" >/dev/null; then
+            echo "::error::BASTION_KNOWN_HOSTS has no entry for the current bastion address."
+            exit 1
+          fi
+          printf 'Host %s\n  StrictHostKeyChecking yes\nHost *\n  IdentityFile %s\n  IdentitiesOnly yes\n  BatchMode yes\n' \
+            "$bastion_ip" "$key_file" >> "$HOME/.ssh/config"
           chmod 600 "$HOME/.ssh/config"
+
+          # Stop early with a clear error if any node cannot be reached.
+          "$RUNNER_TEMP/ansible-venv/bin/ansible" k8s \
+            --private-key "$key_file" \
+            -m ansible.builtin.ping
 
           "$RUNNER_TEMP/ansible-venv/bin/ansible-playbook" \
             --private-key "$key_file" \

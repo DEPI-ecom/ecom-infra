@@ -125,3 +125,14 @@ resource "aws_vpc_security_group_ingress_rule" "argocd_ui" {
   to_port           = 30443
   ip_protocol       = "tcp"
 }
+
+# Grafana (NodePort 30300), open only to the same addresses that may use SSH.
+resource "aws_vpc_security_group_ingress_rule" "grafana_ui" {
+  for_each = setunion(var.team_ssh_allowed_cidrs, [var.ssh_allowed_cidr])
+
+  security_group_id = aws_security_group.public_ingress.id
+  cidr_ipv4         = each.value
+  from_port         = 30300
+  to_port           = 30300
+  ip_protocol       = "tcp"
+}
